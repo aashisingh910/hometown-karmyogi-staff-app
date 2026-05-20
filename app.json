@@ -25,7 +25,9 @@
         "ACCESS_COARSE_LOCATION",
         "CAMERA",
         "READ_EXTERNAL_STORAGE",
-        "WRITE_EXTERNAL_STORAGE"
+        "WRITE_EXTERNAL_STORAGE",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
       ]
     },
     "web": {
@@ -57,7 +59,7 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "c16aad4c-ea89-4190-9687-bf9bc5fecbe3"
+        "projectId": "5cecb6a7-1984-483b-b249-e558f5387898"
       }
     },
     "owner": "aashi910"
