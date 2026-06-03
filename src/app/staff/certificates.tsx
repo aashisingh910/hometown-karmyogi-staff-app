@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { AppHeader } from '@/components/ui/AppHeader';
+import { StaffPageHeader } from '@/components/StaffPageHeader';
 import { AppCard } from '@/components/ui/AppCard';
 import { AppButton } from '@/components/ui/AppButton';
 import { LoadingState } from '@/components/ui/LoadingState';
@@ -107,14 +107,14 @@ export default function CertificatesScreen() {
 
   if (loading && !refreshing) return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="My Certificates" />
+      <StaffPageHeader title="My Certificates" />
       <LoadingState message="Loading certificates..." />
     </SafeAreaView>
   );
 
   if (error && certs.length === 0) return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="My Certificates" />
+      <StaffPageHeader title="My Certificates" />
       <ErrorState message={error} onRetry={refresh} />
     </SafeAreaView>
   );
@@ -122,7 +122,7 @@ export default function CertificatesScreen() {
   if (detail) {
     return (
       <SafeAreaView style={styles.safe} edges={['top']}>
-        <AppHeader title="Certificate Detail" showBack onBack={() => setDetail(null)} />
+        <StaffPageHeader title="Certificate Detail" showBack onBack={() => setDetail(null)} />
         <ScrollView contentContainerStyle={styles.content}>
           <View style={[styles.certPreview, Shadow.strong]}>
             <View style={styles.certTop}>
@@ -175,7 +175,7 @@ export default function CertificatesScreen() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="My Certificates" subtitle={`${certs.length} earned`} />
+      <StaffPageHeader title="My Certificates" subtitle={`${certs.length} earned`} />
       <ScrollView
         contentContainerStyle={styles.content}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[COLORS.orange]} />}>

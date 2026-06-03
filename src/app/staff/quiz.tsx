@@ -1,7 +1,6 @@
 import { Award, CheckCircle, Clock, XCircle } from 'lucide-react-native';
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Alert,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,8 +8,9 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { ConfirmationModal } from '@/components/forms';
 
-import { AppHeader } from '@/components/ui/AppHeader';
+import { StaffPageHeader } from '@/components/StaffPageHeader';
 import { AppButton } from '@/components/ui/AppButton';
 import { AppCard } from '@/components/ui/AppCard';
 import { AppBadge } from '@/components/ui/AppBadge';
@@ -27,7 +27,7 @@ type Phase = 'list' | 'intro' | 'attempt' | 'result';
 function QuizList({ quizzes, onSelect }: { quizzes: Quiz[]; onSelect: (q: Quiz) => void }) {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="Quizzes" subtitle={`${quizzes.length} available`} />
+      <StaffPageHeader title="Quizzes" subtitle={`${quizzes.length} available`} />
       <ScrollView contentContainerStyle={styles.content}>
         {quizzes.length === 0 && (
           <View style={styles.emptyState}>
@@ -70,6 +70,8 @@ export default function QuizScreen() {
   const [timeLeft, setTimeLeft] = useState(0);
   const [quizResult, setQuizResult] = useState<QuizResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [showIncompleteModal, setShowIncompleteModal] = useState(false);
   const submittingRef = useRef(false);
   const startTimeRef = useRef<number>(0);
 
@@ -86,8 +88,7 @@ export default function QuizScreen() {
       setQuizResult(result);
       setPhase('result');
     } catch (err) {
-      Alert.alert('Submission Failed', err instanceof Error ? err.message : 'Could not submit quiz. Please try again.');
-      setPhase('list');
+      setSubmitError(err instanceof Error ? err.message : 'Could not submit quiz. Please try again.');
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -122,10 +123,7 @@ export default function QuizScreen() {
     const answered = Object.keys(answers).length;
     const total = activeQuiz?.questions.length ?? 0;
     if (answered < total) {
-      Alert.alert('Incomplete', `${answered}/${total} answered. Submit anyway?`, [
-        { text: 'Continue', style: 'cancel' },
-        { text: 'Submit', onPress: handleSubmit },
-      ]);
+      setShowIncompleteModal(true);
     } else {
       await handleSubmit();
     }
@@ -138,13 +136,13 @@ export default function QuizScreen() {
   if (phase === 'list') {
     if (loading) return (
       <SafeAreaView style={styles.safe} edges={['top']}>
-        <AppHeader title="Quizzes" />
+        <StaffPageHeader title="Quizzes" />
         <LoadingState message="Loading quizzes..." />
       </SafeAreaView>
     );
     if (error) return (
       <SafeAreaView style={styles.safe} edges={['top']}>
-        <AppHeader title="Quizzes" />
+        <StaffPageHeader title="Quizzes" />
         <ErrorState message={error} onRetry={refresh} />
       </SafeAreaView>
     );
@@ -157,7 +155,7 @@ export default function QuizScreen() {
     const attemptsLeft = activeQuiz.max_attempts - activeQuiz.attempts_used;
     return (
       <SafeAreaView style={styles.safe} edges={['top']}>
-        <AppHeader title={activeQuiz.title} showBack onBack={() => setPhase('list')} />
+        <StaffPageHeader title={activeQuiz.title} showBack onBack={() => setPhase('list')} />
         <ScrollView contentContainerStyle={styles.content}>
           <AppCard style={styles.introCard}>
             <Text style={styles.introBig}>{activeQuiz.description}</Text>
@@ -240,7 +238,23 @@ export default function QuizScreen() {
               <AppButton label="Submit Quiz" onPress={confirmSubmit} loading={submitting} fullWidth={false} size="sm" />
             )}
           </View>
+          {submitError ? (
+            <View style={styles.submitErrorBox}>
+              <Text style={styles.submitErrorText}>{submitError}</Text>
+            </View>
+          ) : null}
         </ScrollView>
+
+        <ConfirmationModal
+          visible={showIncompleteModal}
+          title="Submit Incomplete Quiz?"
+          message={`You've answered ${Object.keys(answers).length} of ${activeQuiz.questions.length} questions. Unanswered questions will be marked wrong.`}
+          confirmLabel="Submit Anyway"
+          cancelLabel="Keep Answering"
+          variant="warning"
+          onConfirm={() => { setShowIncompleteModal(false); handleSubmit(); }}
+          onCancel={() => setShowIncompleteModal(false)}
+        />
       </SafeAreaView>
     );
   }
@@ -252,7 +266,7 @@ export default function QuizScreen() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="Quiz Result" />
+      <StaffPageHeader title="Quiz Result" />
       <ScrollView contentContainerStyle={styles.content}>
         <AppCard style={styles.resultCard}>
           {passed ? <CheckCircle size={56} color={COLORS.success} /> : <XCircle size={56} color={COLORS.error} />}
@@ -333,4 +347,13 @@ const styles = StyleSheet.create({
   emptyState: { alignItems: 'center', paddingVertical: 60, gap: Spacing.two },
   emptyTitle: { fontSize: 18, fontWeight: '700', color: COLORS.grayDark },
   emptySubtitle: { fontSize: 14, color: COLORS.gray, textAlign: 'center' },
+  submitErrorBox: {
+    backgroundColor: '#FEF2F2',
+    borderRadius: 8,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    marginTop: 4,
+  },
+  submitErrorText: { fontSize: 13, color: '#DC2626', fontWeight: '600', textAlign: 'center' },
 });

@@ -1,361 +1,738 @@
-import * as Location from 'expo-location';
-import { CheckCircle, Clock, History, MapPin, RefreshCw, XCircle } from 'lucide-react-native';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  RefreshControl,
+  FlatList,
   ScrollView,
-  StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import type { LocationSubscription } from 'expo-location';
 
-import { AppHeader } from '@/components/ui/AppHeader';
-import { AppButton } from '@/components/ui/AppButton';
-import { AppCard } from '@/components/ui/AppCard';
-import { AppBadge } from '@/components/ui/AppBadge';
-import { LoadingState } from '@/components/ui/LoadingState';
-import { attendanceService, type TodayAttendance } from '@/services/attendance.service';
-import type { AttendanceRecord } from '@/types/attendance.types';
-import { COLORS, BorderRadius, Spacing } from '@/constants/theme';
+import { attendanceService, attendanceAnalyticsService, attendanceControlService } from '@/services/attendance.service';
+import { weeklyOffService } from '@/services/weeklyOff.service';
+import type { WeeklyOffRecord, WeeklyOffTodayResponse, WeeklyOffMonthlyResponse } from '@/services/weeklyOff.service';
+import { AttendanceMonthChart } from '@/components/attendance/AttendanceMonthChart';
+import { AttendanceMonthList } from '@/components/attendance/AttendanceMonthList';
+import type {
+  AttendanceSession,
+  AttendanceCorrectionRecord,
+  LeaveRequestRecord,
+  MyAttendanceResponse,
+  StaffMonthWiseResponse,
+} from '@/services/attendance.service';
+import { getCurrentLocation, watchLocation } from '@/utils/location';
 
-function haversine(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371000;
-  const p1 = (lat1 * Math.PI) / 180, p2 = (lat2 * Math.PI) / 180;
-  const dp = ((lat2 - lat1) * Math.PI) / 180, dl = ((lon2 - lon1) * Math.PI) / 180;
-  const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function formatDateTime(value?: string | null): string {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
 }
 
-type Phase = 'idle' | 'locating' | 'ready' | 'checked_in' | 'checked_out';
+function formatHours(value?: number | null): string {
+  if (value === null || value === undefined) return '—';
+  return `${value.toFixed(2)} hrs`;
+}
 
-export default function AttendanceScreen() {
-  const [today, setToday] = useState<TodayAttendance | null>(null);
-  const [todayLoading, setTodayLoading] = useState(true);
-  const [phase, setPhase] = useState<Phase>('idle');
-  const [location, setLocation] = useState<Location.LocationObject | null>(null);
-  const [distance, setDistance] = useState<number | null>(null);
-  const [checkInTime, setCheckInTime] = useState<string | null>(null);
-  const [checkOutTime, setCheckOutTime] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
-  const [history, setHistory] = useState<AttendanceRecord[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(false);
+const MONTH_NAMES = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+// ─── Sub-components ───────────────────────────────────────────────────────────
+
+function StatusBadge({ status }: { status?: string | null }) {
+  const configs: Record<string, { bg: string; text: string; label: string }> = {
+    checked_in:  { bg: '#DCFCE7', text: '#15803D', label: 'Checked In' },
+    checked_out: { bg: '#FEF9C3', text: '#92400E', label: 'Checked Out' },
+    present:     { bg: '#DCFCE7', text: '#15803D', label: 'Present' },
+    absent:      { bg: '#FEE2E2', text: '#DC2626', label: 'Absent' },
+    weekly_off:  { bg: '#DBEAFE', text: '#1D4ED8', label: 'Weekly Off' },
+    leave:       { bg: '#EDE9FE', text: '#7C3AED', label: 'Leave' },
+    upcoming:    { bg: '#F3F4F6', text: '#6B7280', label: 'Upcoming' },
+  };
+  const cfg = configs[status ?? ''] ?? { bg: '#F3F4F6', text: '#6B7280', label: status ?? '—' };
+  return (
+    <View style={{ paddingHorizontal: 10, paddingVertical: 3, borderRadius: 20, backgroundColor: cfg.bg, alignSelf: 'flex-start' }}>
+      <Text style={{ fontSize: 11, fontWeight: '700', color: cfg.text }}>{cfg.label}</Text>
+    </View>
+  );
+}
+
+function KpiCard({ label, value, color }: { label: string; value: string | number; color?: string }) {
+  return (
+    <View style={{ flex: 1, padding: 14, borderRadius: 16, backgroundColor: '#FFFFFF', margin: 4, shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 6, elevation: 1 }}>
+      <Text style={{ fontSize: 11, color: '#6B5E4F', marginBottom: 4 }}>{label}</Text>
+      <Text style={{ fontSize: 22, fontWeight: '900', color: color ?? '#10233F' }}>{value}</Text>
+    </View>
+  );
+}
+
+function MiniBar({ value, max, color }: { value: number; max: number; color: string }) {
+  const pct = max > 0 ? Math.min(value / max, 1) : 0;
+  return (
+    <View style={{ height: 6, backgroundColor: '#F0EDE8', borderRadius: 3, overflow: 'hidden', marginTop: 4 }}>
+      <View style={{ width: `${pct * 100}%`, height: '100%', backgroundColor: color, borderRadius: 3 }} />
+    </View>
+  );
+}
+
+// ─── Main screen ──────────────────────────────────────────────────────────────
+
+type Tab = 'checkin' | 'monthwise' | 'requests';
+
+export default function StaffAttendanceScreen() {
+  const now = new Date();
+  const [tab, setTab] = useState<Tab>('checkin');
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth() + 1);
+
+  const [loading, setLoading] = useState(false);
+  const [graphLoading, setGraphLoading] = useState(false);
+  const [remarks, setRemarks] = useState('');
+  const [attendance, setAttendance] = useState<MyAttendanceResponse | null>(null);
+  const [daySummary, setDaySummary] = useState<any>(null);
+  const [graph, setGraph] = useState<StaffMonthWiseResponse | null>(null);
+  const [lastGeofence, setLastGeofence] = useState<{
+    geofence_status: string;
+    distance_meters: number;
+    is_inside_geofence: boolean;
+  } | null>(null);
+
+  const locationSub = useRef<LocationSubscription | null>(null);
+  const lastAutoActionRef = useRef<string | null>(null);
+
+  // Correction request form state
+  const [correctionType, setCorrectionType] = useState('');
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [reqCheckIn, setReqCheckIn] = useState('');
+  const [reqCheckOut, setReqCheckOut] = useState('');
+  const [correctionSubmitting, setCorrectionSubmitting] = useState(false);
+  const [myCorrections, setMyCorrections] = useState<AttendanceCorrectionRecord[]>([]);
+
+  // Leave request form state
+  const [leaveType, setLeaveType] = useState('');
+  const [leaveFromDate, setLeaveFromDate] = useState('');
+  const [leaveToDate, setLeaveToDate] = useState('');
+  const [leaveReason, setLeaveReason] = useState('');
+  const [leaveSubmitting, setLeaveSubmitting] = useState(false);
+  const [myLeaves, setMyLeaves] = useState<LeaveRequestRecord[]>([]);
+
+  // Weekly-off state
+  const [weeklyOffToday, setWeeklyOffToday] = useState<WeeklyOffTodayResponse | null>(null);
+  const [monthlyWeeklyOffs, setMonthlyWeeklyOffs] = useState<WeeklyOffMonthlyResponse | null>(null);
+  const [woffChangeFrom, setWoffChangeFrom] = useState('');
+  const [woffChangeTo, setWoffChangeTo] = useState('');
+  const [woffChangeReason, setWoffChangeReason] = useState('');
+  const [woffSubmitting, setWoffSubmitting] = useState(false);
 
   useEffect(() => {
-    loadToday();
+    loadAttendance();
+    startLocationWatch();
+    return () => { locationSub.current?.remove(); };
   }, []);
 
-  async function loadToday() {
-    setTodayLoading(true);
+  useEffect(() => {
+    if (tab === 'monthwise') loadGraph();
+    if (tab === 'requests') loadRequests();
+  }, [tab, year, month]);
+
+  async function loadRequests() {
     try {
-      const data = await attendanceService.getToday();
-      setToday(data);
-      if (data.checked_in && data.checked_out) {
-        setCheckInTime(data.check_in_time ? formatTime(data.check_in_time) : null);
-        setCheckOutTime(data.check_out_time ? formatTime(data.check_out_time) : null);
-        setPhase('checked_out');
-      } else if (data.checked_in) {
-        setCheckInTime(data.check_in_time ? formatTime(data.check_in_time) : null);
-        setPhase('checked_in');
-      } else {
-        setPhase('idle');
-      }
-    } catch {
-      setPhase('idle');
+      const [c, l, woffToday, woffMonthly] = await Promise.all([
+        attendanceControlService.getMyCorrectionRequests(),
+        attendanceControlService.getMyLeaveRequests(),
+        weeklyOffService.getMyWeeklyOffToday(),
+        weeklyOffService.getMyMonthlyWeeklyOffs(now.getFullYear(), now.getMonth() + 1),
+      ]);
+      setMyCorrections(c);
+      setMyLeaves(l);
+      setWeeklyOffToday(woffToday);
+      setMonthlyWeeklyOffs(woffMonthly);
+    } catch { /* silent */ }
+  }
+
+  async function handleSubmitWoffChange() {
+    if (!woffChangeFrom.trim() || !woffChangeTo.trim() || !woffChangeReason.trim()) {
+      Alert.alert('Validation', 'Please fill all fields.');
+      return;
+    }
+    setWoffSubmitting(true);
+    try {
+      await weeklyOffService.createChangeRequest({
+        current_off_date: woffChangeFrom.trim(),
+        requested_off_date: woffChangeTo.trim(),
+        reason: woffChangeReason.trim(),
+      });
+      Alert.alert('Submitted', 'Weekly-off change request submitted.');
+      setWoffChangeFrom('');
+      setWoffChangeTo('');
+      setWoffChangeReason('');
+      await loadRequests();
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Could not submit request.');
     } finally {
-      setTodayLoading(false);
+      setWoffSubmitting(false);
     }
   }
 
-  function formatTime(isoOrTime: string): string {
-    if (isoOrTime.includes('T') || isoOrTime.includes('-')) {
-      return new Date(isoOrTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+  async function handleSubmitCorrection() {
+    if (!correctionType.trim() || !correctionReason.trim()) {
+      Alert.alert('Validation', 'Please enter correction type and reason.');
+      return;
     }
-    return isoOrTime;
-  }
-
-  async function fetchLocation() {
-    setPhase('locating');
+    setCorrectionSubmitting(true);
     try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Location permission is required to mark attendance.');
-        setPhase(today?.checked_in ? 'checked_in' : 'idle');
-        return;
-      }
-      const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      setLocation(loc);
-      if (today?.store) {
-        const d = haversine(loc.coords.latitude, loc.coords.longitude, today.store.latitude, today.store.longitude);
-        setDistance(Math.round(d));
-      }
-      setPhase(today?.checked_in && !today.checked_out ? 'checked_in' : 'ready');
-    } catch {
-      Alert.alert('Error', 'Failed to get location. Please try again.');
-      setPhase(today?.checked_in ? 'checked_in' : 'idle');
+      await attendanceControlService.submitCorrectionRequest({
+        correction_type: correctionType.trim(),
+        reason: correctionReason.trim(),
+        requested_check_in_time: reqCheckIn.trim() || undefined,
+        requested_check_out_time: reqCheckOut.trim() || undefined,
+      });
+      Alert.alert('Submitted', 'Correction request submitted successfully.');
+      setCorrectionType('');
+      setCorrectionReason('');
+      setReqCheckIn('');
+      setReqCheckOut('');
+      await loadRequests();
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Could not submit correction.');
+    } finally {
+      setCorrectionSubmitting(false);
+    }
+  }
+
+  async function handleSubmitLeave() {
+    if (!leaveType.trim() || !leaveFromDate.trim() || !leaveToDate.trim() || !leaveReason.trim()) {
+      Alert.alert('Validation', 'Please fill all required leave fields.');
+      return;
+    }
+    setLeaveSubmitting(true);
+    try {
+      await attendanceControlService.submitLeaveRequest({
+        leave_type: leaveType.trim(),
+        from_date: leaveFromDate.trim(),
+        to_date: leaveToDate.trim(),
+        reason: leaveReason.trim(),
+      });
+      Alert.alert('Submitted', 'Leave request submitted successfully.');
+      setLeaveType('');
+      setLeaveFromDate('');
+      setLeaveToDate('');
+      setLeaveReason('');
+      await loadRequests();
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Could not submit leave request.');
+    } finally {
+      setLeaveSubmitting(false);
+    }
+  }
+
+  function getTodayDate(): string {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  async function loadAttendance() {
+    try {
+      const data = await attendanceService.getMyAttendance();
+      setAttendance(data);
+      try {
+        const summary = await attendanceService.getMyDaySummary(getTodayDate());
+        setDaySummary(summary);
+      } catch { /* silent */ }
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Could not load attendance.');
+    }
+  }
+
+  async function loadGraph() {
+    setGraphLoading(true);
+    try {
+      const data = await attendanceAnalyticsService.getStaffMonthWise(year, month);
+      setGraph(data);
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Could not load graph data.');
+    } finally {
+      setGraphLoading(false);
+    }
+  }
+
+  async function startLocationWatch() {
+    try {
+      locationSub.current = await watchLocation(async (loc) => {
+        try {
+          const ping = await attendanceService.locationPing({
+            latitude: loc.latitude,
+            longitude: loc.longitude,
+            accuracy: loc.accuracy,
+          });
+          setLastGeofence({
+            geofence_status: ping.geofence_status,
+            distance_meters: ping.distance_meters,
+            is_inside_geofence: ping.is_inside_geofence,
+          });
+          if (
+            ping.action_taken === 'auto_checked_in' &&
+            lastAutoActionRef.current !== 'auto_checked_in'
+          ) {
+            lastAutoActionRef.current = 'auto_checked_in';
+            Alert.alert('Auto Check-in', 'You are inside the 200m store geofence. Attendance has been checked in automatically.');
+            await loadAttendance();
+          }
+          if (
+            ping.action_taken === 'auto_checked_out' &&
+            lastAutoActionRef.current !== 'auto_checked_out'
+          ) {
+            lastAutoActionRef.current = 'auto_checked_out';
+            Alert.alert('Auto Checkout', 'You moved outside the 200m store geofence. Attendance has been checked out automatically.');
+            await loadAttendance();
+          }
+        } catch { /* silent */ }
+      });
+    } catch (err) {
+      Alert.alert('Location', err instanceof Error ? err.message : 'Location permission required.');
     }
   }
 
   async function handleCheckIn() {
-    if (!location) { await fetchLocation(); return; }
-    if (!today?.store) {
-      Alert.alert('Error', 'No store assigned. Contact your manager.');
-      return;
-    }
-    setSubmitting(true);
     try {
-      const record = await attendanceService.checkIn({
-        latitude: location.coords.latitude,
-        longitude: location.coords.longitude,
-        accuracy: location.coords.accuracy ?? undefined,
-        device_id: 'app',
-      });
-      const now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-      setCheckInTime(now);
-      setPhase('checked_in');
-      Alert.alert('Checked In', `You checked in at ${now}. Have a great day at ${today.store.name}!`);
-    } catch (err) {
-      Alert.alert('Check-in Failed', err instanceof Error ? err.message : 'Could not check in. Make sure you are near your store.');
-    } finally {
-      setSubmitting(false);
-    }
+      setLoading(true);
+      lastAutoActionRef.current = null;
+      const loc = await getCurrentLocation();
+      const res = await attendanceService.checkIn({ latitude: loc.latitude, longitude: loc.longitude, accuracy: loc.accuracy, remarks: remarks || undefined });
+      Alert.alert('Checked In', res.message);
+      setRemarks('');
+      await loadAttendance();
+    } catch (err: any) {
+      const detail = err?.response?.data?.detail;
+      Alert.alert('Check-in Failed', typeof detail === 'object' && detail?.message ? detail.message : err instanceof Error ? err.message : 'Unable to check in.');
+    } finally { setLoading(false); }
   }
 
   async function handleCheckOut() {
-    if (!location) {
-      Alert.alert('Location Required', 'Please enable location before checking out.');
-      fetchLocation();
-      return;
-    }
-    setSubmitting(true);
     try {
-      await attendanceService.checkOut({
-        latitude: location.coords.latitude,
-        longitude: location.coords.longitude,
-        accuracy: location.coords.accuracy ?? undefined,
-      });
-      const now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-      setCheckOutTime(now);
-      setPhase('checked_out');
-      Alert.alert('Checked Out', `You checked out at ${now}. See you tomorrow!`);
+      setLoading(true);
+      lastAutoActionRef.current = null;
+      const loc = await getCurrentLocation();
+      const res = await attendanceService.checkOut({ latitude: loc.latitude, longitude: loc.longitude, accuracy: loc.accuracy, remarks: remarks || undefined });
+      Alert.alert('Checked Out', res.message);
+      setRemarks('');
+      await loadAttendance();
     } catch (err) {
-      Alert.alert('Check-out Failed', err instanceof Error ? err.message : 'Could not check out. Please try again.');
-    } finally {
-      setSubmitting(false);
-    }
+      Alert.alert('Check-out Failed', err instanceof Error ? err.message : 'Unable to check out.');
+    } finally { setLoading(false); }
   }
 
-  async function toggleHistory() {
-    const next = !showHistory;
-    setShowHistory(next);
-    if (next && history.length === 0) {
-      setHistoryLoading(true);
-      try {
-        const data = await attendanceService.getHistory();
-        setHistory(data);
-      } catch {}
-      setHistoryLoading(false);
-    }
+  function prevMonth() {
+    if (month === 1) { setYear(y => y - 1); setMonth(12); }
+    else setMonth(m => m - 1);
+  }
+  function nextMonth() {
+    const today = new Date();
+    if (year > today.getFullYear() || (year === today.getFullYear() && month >= today.getMonth() + 1)) return;
+    if (month === 12) { setYear(y => y + 1); setMonth(1); }
+    else setMonth(m => m + 1);
   }
 
-  const store = today?.store;
-  const isInside = distance !== null && store ? distance <= store.geofence_radius_meters : false;
-
-  if (todayLoading) return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="Attendance" subtitle={new Date().toDateString()} />
-      <LoadingState message="Loading attendance..." />
-    </SafeAreaView>
-  );
+  const activeSession = attendance?.active_session ?? null;
+  const sessions: AttendanceSession[] = attendance?.sessions ?? [];
+  const isCheckedIn = !!activeSession;
+  const summary = graph?.summary;
+  const totalDays = graph?.records?.length ?? 0;
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader
-        title="Attendance"
-        subtitle={new Date().toDateString()}
-        rightAction={
-          <TouchableOpacity style={styles.historyBtn} onPress={toggleHistory}>
-            <History size={20} color={COLORS.white} />
+    <View style={{ flex: 1, backgroundColor: '#F8F1E7' }}>
+      {/* Tab bar */}
+      <View style={{ flexDirection: 'row', backgroundColor: '#FFFFFF', paddingHorizontal: 4, paddingTop: 12, paddingBottom: 0 }}>
+        {([
+          { key: 'checkin', label: 'Check-In/Out' },
+          { key: 'monthwise', label: 'Month-Wise' },
+          { key: 'requests', label: 'Requests' },
+        ] as { key: Tab; label: string }[]).map(t => (
+          <TouchableOpacity
+            key={t.key}
+            onPress={() => setTab(t.key)}
+            style={{ flex: 1, paddingVertical: 10, alignItems: 'center', borderBottomWidth: 3, borderBottomColor: tab === t.key ? '#C95F18' : 'transparent' }}
+          >
+            <Text style={{ fontWeight: '800', color: tab === t.key ? '#C95F18' : '#9CA3AF', fontSize: 12 }}>
+              {t.label}
+            </Text>
           </TouchableOpacity>
-        }
-      />
+        ))}
+      </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
-        {/* Store Info */}
-        <AppCard style={styles.storeCard}>
-          <View style={styles.storeRow}>
-            <View style={[styles.storeIcon, { backgroundColor: COLORS.blueLight }]}>
-              <MapPin size={20} color={COLORS.blue} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.storeName}>{store?.name ?? 'Store not assigned'}</Text>
-              <Text style={styles.storeAddress}>{store?.address ?? 'Contact your manager to assign a store'}</Text>
-            </View>
-          </View>
-          {store && (
-            <View style={styles.geofenceInfo}>
-              <Text style={styles.geofenceLabel}>Geofence Radius</Text>
-              <AppBadge label={`${store.geofence_radius_meters}m`} variant="blue" size="sm" />
-            </View>
-          )}
-        </AppCard>
+      {tab === 'checkin' ? (
+        /* ── Check-in tab ──────────────────────────────────────── */
+        <FlatList
+          data={sessions}
+          keyExtractor={item => item.id}
+          contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
+          ListHeaderComponent={
+            <>
+              <Text style={{ fontSize: 24, fontWeight: '900', color: '#10233F', marginBottom: 4 }}>Attendance</Text>
+              <Text style={{ color: '#6B5E4F', marginBottom: 14 }}>Auto check-in/out · 200m store geofence</Text>
 
-        {/* Location Status */}
-        <AppCard style={styles.locationCard}>
-          <Text style={styles.cardTitle}>Your Location</Text>
-          {phase === 'idle' && (
-            <AppButton label="Enable Location" onPress={fetchLocation} icon={<MapPin size={16} color={COLORS.white} />} />
-          )}
-          {phase === 'locating' && (
-            <View style={styles.locatingRow}>
-              <ActivityIndicator color={COLORS.orange} />
-              <Text style={styles.locatingText}>Getting your location...</Text>
-            </View>
-          )}
-          {(phase === 'ready' || phase === 'checked_in' || phase === 'checked_out') && distance !== null && store && (
-            <View style={styles.locationInfo}>
-              <View style={[styles.geofenceBadge, { backgroundColor: isInside ? COLORS.success : COLORS.error }]}>
-                {isInside ? <CheckCircle size={16} color={COLORS.white} /> : <XCircle size={16} color={COLORS.white} />}
-                <Text style={styles.geofenceBadgeText}>
-                  {isInside ? 'Inside Geofence' : 'Outside Geofence'}
-                </Text>
-              </View>
-              <Text style={styles.distanceText}>
-                {distance}m from {store.name}
-                {isInside ? '  ✓ Check-in allowed' : `  ✗ Must be within ${store.geofence_radius_meters}m`}
-              </Text>
-              {location && (
-                <Text style={styles.coordsText}>
-                  {location.coords.latitude.toFixed(5)}, {location.coords.longitude.toFixed(5)}
-                </Text>
-              )}
-              <TouchableOpacity style={styles.refreshBtn} onPress={fetchLocation}>
-                <RefreshCw size={14} color={COLORS.blue} />
-                <Text style={styles.refreshText}>Refresh Location</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-        </AppCard>
-
-        {/* Check-in/out Status */}
-        <AppCard style={styles.statusCard}>
-          <Text style={styles.cardTitle}>Today's Status</Text>
-          <View style={styles.timeRow}>
-            <View style={styles.timeItem}>
-              <Clock size={20} color={checkInTime ? COLORS.success : COLORS.gray} />
-              <Text style={styles.timeLabel}>Check-in</Text>
-              <Text style={[styles.timeValue, { color: checkInTime ? COLORS.success : COLORS.gray }]}>
-                {checkInTime ?? '—'}
-              </Text>
-            </View>
-            <View style={styles.timeSep} />
-            <View style={styles.timeItem}>
-              <Clock size={20} color={checkOutTime ? COLORS.orange : COLORS.gray} />
-              <Text style={styles.timeLabel}>Check-out</Text>
-              <Text style={[styles.timeValue, { color: checkOutTime ? COLORS.orange : COLORS.gray }]}>
-                {checkOutTime ?? '—'}
-              </Text>
-            </View>
-          </View>
-
-          {phase === 'checked_out' ? (
-            <View style={styles.completedBanner}>
-              <CheckCircle size={20} color={COLORS.success} />
-              <Text style={styles.completedText}>Attendance Marked for Today</Text>
-            </View>
-          ) : phase === 'checked_in' ? (
-            <AppButton
-              label={location ? 'Check Out' : 'Enable Location & Check Out'}
-              onPress={location ? handleCheckOut : fetchLocation}
-              loading={submitting}
-              variant="secondary"
-            />
-          ) : (
-            <AppButton
-              label={phase === 'idle' ? 'Enable Location First' : 'Check In'}
-              onPress={phase === 'ready' ? handleCheckIn : fetchLocation}
-              loading={submitting || phase === 'locating'}
-              disabled={!store}
-            />
-          )}
-        </AppCard>
-
-        {/* History */}
-        {showHistory && (
-          <>
-            <Text style={styles.sectionHeader}>Recent Attendance</Text>
-            {historyLoading && <ActivityIndicator color={COLORS.orange} style={{ marginTop: 16 }} />}
-            {!historyLoading && history.length === 0 && (
-              <Text style={styles.historyEmpty}>No attendance records found.</Text>
-            )}
-            {history.map((day) => (
-              <AppCard key={day.id} style={styles.historyCard}>
-                <View style={styles.historyRow}>
+              {lastGeofence && (
+                <View style={{ padding: 12, borderRadius: 14, backgroundColor: lastGeofence.is_inside_geofence ? '#DCFCE7' : '#FEF2F2', marginBottom: 14, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Text style={{ fontSize: 18 }}>{lastGeofence.is_inside_geofence ? '✅' : '📍'}</Text>
                   <View>
-                    <Text style={styles.historyDate}>{new Date(day.date).toDateString()}</Text>
-                    {day.check_in_time && (
-                      <Text style={styles.historyTimes}>
-                        In: {day.check_in_time}  •  Out: {day.check_out_time ?? '—'}
-                      </Text>
+                    <Text style={{ fontWeight: '800', color: lastGeofence.is_inside_geofence ? '#15803D' : '#DC2626' }}>
+                      {lastGeofence.is_inside_geofence ? 'Inside geofence' : 'Outside geofence'}
+                    </Text>
+                    <Text style={{ color: '#6B5E4F', fontSize: 12 }}>{lastGeofence.distance_meters.toFixed(0)} m from store · 200m radius</Text>
+                  </View>
+                </View>
+              )}
+
+              <View style={{ padding: 18, borderRadius: 20, backgroundColor: '#FFFFFF', marginBottom: 16, elevation: 2 }}>
+                <Text style={{ fontSize: 16, fontWeight: '800', color: '#10233F', marginBottom: 10 }}>Today's Status</Text>
+                {activeSession ? (
+                  <>
+                    <StatusBadge status={activeSession.status} />
+                    <Text style={{ color: '#374151', marginTop: 8 }}>
+                      {activeSession.session_label ?? 'Active session'} · Check-in: {formatDateTime(activeSession.check_in_time)}
+                    </Text>
+                    <Text style={{ color: '#374151' }}>Distance: {activeSession.check_in_distance_meters?.toFixed(0) ?? '—'} m</Text>
+                    <Text style={{ color: '#374151' }}>Store: {activeSession.store_name ?? '—'}</Text>
+                  </>
+                ) : (
+                  <Text style={{ color: '#9A3412', fontWeight: '700', marginBottom: 4 }}>Not checked in</Text>
+                )}
+
+                {daySummary && daySummary.total_sessions > 0 && (
+                  <View style={{ marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F0EDE8', gap: 3 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#6B5E4F', marginBottom: 2 }}>Today's Summary</Text>
+                    <View style={{ flexDirection: 'row', gap: 16 }}>
+                      <Text style={{ fontSize: 12, color: '#374151' }}>Sessions: <Text style={{ fontWeight: '700' }}>{daySummary.total_sessions}</Text></Text>
+                      <Text style={{ fontSize: 12, color: '#374151' }}>Completed: <Text style={{ fontWeight: '700' }}>{daySummary.completed_sessions}</Text></Text>
+                    </View>
+                    <Text style={{ fontSize: 12, color: '#374151' }}>Total Hours: <Text style={{ fontWeight: '700' }}>{(daySummary.total_hours ?? 0).toFixed(2)} hrs</Text></Text>
+                    {daySummary.first_check_in && (
+                      <Text style={{ fontSize: 12, color: '#374151' }}>First In: <Text style={{ fontWeight: '700' }}>{formatDateTime(daySummary.first_check_in)}</Text></Text>
                     )}
-                    {day.check_in_distance_meters !== null && (
-                      <Text style={styles.historyMeta}>{day.check_in_distance_meters}m from store</Text>
+                    {daySummary.last_check_out && (
+                      <Text style={{ fontSize: 12, color: '#374151' }}>Last Out: <Text style={{ fontWeight: '700' }}>{formatDateTime(daySummary.last_check_out)}</Text></Text>
                     )}
                   </View>
-                  <AppBadge
-                    label={day.status}
-                    variant={day.status === 'present' ? 'success' : day.status === 'late' ? 'warning' : 'error'}
-                    size="sm"
-                  />
+                )}
+
+                <TextInput
+                  value={remarks}
+                  onChangeText={setRemarks}
+                  placeholder="Remarks (optional)"
+                  style={{ marginTop: 14, borderWidth: 1, borderColor: '#E3D5C3', borderRadius: 12, padding: 12, backgroundColor: '#FAFAF8', color: '#1C1C1E' }}
+                />
+
+                <View style={{ flexDirection: 'row', gap: 12, marginTop: 14 }}>
+                  <TouchableOpacity onPress={handleCheckIn} disabled={loading || isCheckedIn}
+                    style={{ flex: 1, padding: 14, borderRadius: 14, backgroundColor: isCheckedIn ? '#D6D3D1' : '#C95F18', alignItems: 'center' }}>
+                    {loading ? <ActivityIndicator color="#FFFFFF" /> : <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 15 }}>Manual Check In</Text>}
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={handleCheckOut} disabled={loading || !isCheckedIn}
+                    style={{ flex: 1, padding: 14, borderRadius: 14, backgroundColor: !isCheckedIn ? '#D6D3D1' : '#10233F', alignItems: 'center' }}>
+                    <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 15 }}>Manual Check Out</Text>
+                  </TouchableOpacity>
                 </View>
-              </AppCard>
-            ))}
-          </>
-        )}
-      </ScrollView>
-    </SafeAreaView>
+              </View>
+
+              <Text style={{ fontSize: 17, fontWeight: '900', color: '#10233F', marginBottom: 10 }}>Session History</Text>
+            </>
+          }
+          renderItem={({ item }) => (
+            <View style={{ padding: 14, borderRadius: 16, backgroundColor: '#FFFFFF', marginBottom: 10, elevation: 1 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
+                <View>
+                  <Text style={{ fontWeight: '800', color: '#10233F', fontSize: 14 }}>{item.attendance_date ?? '—'}</Text>
+                  {item.session_label && (
+                    <Text style={{ fontSize: 11, color: '#9B8E82', marginTop: 1 }}>{item.session_label}</Text>
+                  )}
+                </View>
+                <StatusBadge status={item.status} />
+              </View>
+              <Text style={{ color: '#374151', fontSize: 13 }}>In: {formatDateTime(item.check_in_time)}</Text>
+              <Text style={{ color: '#374151', fontSize: 13 }}>Out: {formatDateTime(item.check_out_time)}</Text>
+              <Text style={{ color: '#6B5E4F', fontSize: 13, marginTop: 2 }}>Duration: {formatHours(item.total_hours)}</Text>
+              {item.check_out_distance_meters != null && (
+                <Text style={{ color: '#6B5E4F', fontSize: 12, marginTop: 2 }}>
+                  Checkout Distance: {item.check_out_distance_meters.toFixed(0)} m · Geofence: {item.check_out_geofence_status ?? '—'}
+                </Text>
+              )}
+              {item.auto_checkin && <Text style={{ color: '#15803D', fontWeight: '700', fontSize: 12, marginTop: 4 }}>Auto check-in by geofence</Text>}
+              {item.auto_checkout && <Text style={{ color: '#B45309', fontWeight: '700', fontSize: 12, marginTop: 2 }}>Auto checkout by geofence</Text>}
+              {item.checkout_remarks && !item.auto_checkout && (
+                <Text style={{ color: '#6B5E4F', fontSize: 12, marginTop: 2 }}>{item.checkout_remarks}</Text>
+              )}
+            </View>
+          )}
+          ListEmptyComponent={<Text style={{ color: '#6B5E4F', marginTop: 8 }}>No attendance sessions yet.</Text>}
+        />
+      ) : tab === 'requests' ? (
+        /* ── Requests tab ──────────────────────────────────────── */
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
+
+          {/* Correction request form */}
+          <Text style={{ fontSize: 16, fontWeight: '900', color: '#10233F', marginBottom: 10 }}>Attendance Correction Request</Text>
+          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 16, padding: 16, marginBottom: 16, elevation: 1 }}>
+            <TextInput
+              value={correctionType}
+              onChangeText={setCorrectionType}
+              placeholder="Correction type (e.g. missed check-in)"
+              placeholderTextColor="#9CA3AF"
+              style={{ borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 13, color: '#10233F', marginBottom: 10 }}
+            />
+            <TextInput
+              value={reqCheckIn}
+              onChangeText={setReqCheckIn}
+              placeholder="Requested check-in time (e.g. 2026-05-24T09:00:00)"
+              placeholderTextColor="#9CA3AF"
+              style={{ borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 13, color: '#10233F', marginBottom: 10 }}
+            />
+            <TextInput
+              value={reqCheckOut}
+              onChangeText={setReqCheckOut}
+              placeholder="Requested check-out time (optional)"
+              placeholderTextColor="#9CA3AF"
+              style={{ borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 13, color: '#10233F', marginBottom: 10 }}
+            />
+            <TextInput
+              value={correctionReason}
+              onChangeText={setCorrectionReason}
+              placeholder="Reason (required)"
+              placeholderTextColor="#9CA3AF"
+              multiline
+              style={{ borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 13, color: '#10233F', minHeight: 60, marginBottom: 12 }}
+            />
+            <TouchableOpacity
+              onPress={handleSubmitCorrection}
+              disabled={correctionSubmitting}
+              style={{ backgroundColor: '#10233F', borderRadius: 12, padding: 13, alignItems: 'center' }}
+            >
+              {correctionSubmitting
+                ? <ActivityIndicator color="#FFFFFF" />
+                : <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>Submit Correction Request</Text>}
+            </TouchableOpacity>
+          </View>
+
+          {/* My corrections list */}
+          {myCorrections.length > 0 && (
+            <>
+              <Text style={{ fontSize: 14, fontWeight: '700', color: '#6B5E4F', marginBottom: 8, textTransform: 'uppercase', letterSpacing: 0.5 }}>My Correction Requests</Text>
+              {myCorrections.map(r => {
+                const sc = r.status === 'approved' ? { bg: '#DCFCE7', color: '#15803D' } : r.status === 'rejected' ? { bg: '#FEE2E2', color: '#DC2626' } : { bg: '#FEF9C3', color: '#92400E' };
+                return (
+                  <View key={r.id} style={{ backgroundColor: '#FFFFFF', borderRadius: 14, padding: 14, marginBottom: 8, elevation: 1 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
+                      <Text style={{ fontWeight: '700', color: '#10233F', fontSize: 13 }}>{r.correction_type}</Text>
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12, backgroundColor: sc.bg }}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: sc.color, textTransform: 'capitalize' }}>{r.status}</Text>
+                      </View>
+                    </View>
+                    <Text style={{ fontSize: 12, color: '#6B5E4F' }}>{r.reason}</Text>
+                    {r.manager_remarks && <Text style={{ fontSize: 12, color: '#6B5E4F', marginTop: 3, fontStyle: 'italic' }}>Manager: {r.manager_remarks}</Text>}
+                    <Text style={{ fontSize: 11, color: '#9CA3AF', marginTop: 3 }}>{new Date(r.created_at).toLocaleDateString('en-IN')}</Text>
+                  </View>
+                );
+              })}
+            </>
+          )}
+
+          {/* Leave request form */}
+          <Text style={{ fontSize: 16, fontWeight: '900', color: '#10233F', marginBottom: 10, marginTop: 8 }}>Leave Request</Text>
+          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 16, padding: 16, marginBottom: 16, elevation: 1 }}>
+            <TextInput
+              value={leaveType}
+              onChangeText={setLeaveType}
+              placeholder="Leave type (e.g. Sick, Casual, Personal)"
+              placeholderTextColor="#9CA3AF"
+              style={{ borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 13, color: '#10233F', marginBottom: 10 }}
+            />
+            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 10 }}>
+              <TextInput
+                value={leaveFromDate}
+                onChangeText={setLeaveFromDate}
+                placeholder="From (YYYY-MM-DD)"
+                placeholderTextColor="#9CA3AF"
+                style={{ flex: 1, borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 13, color: '#10233F' }}
+              />
+              <TextInput
+                value={leaveToDate}
+                onChangeText={setLeaveToDate}
+                placeholder="To (YYYY-MM-DD)"
+                placeholderTextColor="#9CA3AF"
+                style={{ flex: 1, borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 13, color: '#10233F' }}
+              />
+            </View>
+            <TextInput
+              value={leaveReason}
+              onChangeText={setLeaveReason}
+              placeholder="Reason (required)"
+              placeholderTextColor="#9CA3AF"
+              multiline
+              style={{ borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 13, color: '#10233F', minHeight: 60, marginBottom: 12 }}
+            />
+            <TouchableOpacity
+              onPress={handleSubmitLeave}
+              disabled={leaveSubmitting}
+              style={{ backgroundColor: '#7C3AED', borderRadius: 12, padding: 13, alignItems: 'center' }}
+            >
+              {leaveSubmitting
+                ? <ActivityIndicator color="#FFFFFF" />
+                : <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>Submit Leave Request</Text>}
+            </TouchableOpacity>
+          </View>
+
+          {/* My leaves list */}
+          {myLeaves.length > 0 && (
+            <>
+              <Text style={{ fontSize: 14, fontWeight: '700', color: '#6B5E4F', marginBottom: 8, textTransform: 'uppercase', letterSpacing: 0.5 }}>My Leave Requests</Text>
+              {myLeaves.map(r => {
+                const sc = r.status === 'approved' ? { bg: '#DCFCE7', color: '#15803D' } : r.status === 'rejected' ? { bg: '#FEE2E2', color: '#DC2626' } : { bg: '#FEF9C3', color: '#92400E' };
+                return (
+                  <View key={r.id} style={{ backgroundColor: '#FFFFFF', borderRadius: 14, padding: 14, marginBottom: 8, elevation: 1 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
+                      <Text style={{ fontWeight: '700', color: '#10233F', fontSize: 13 }}>{r.leave_type}</Text>
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12, backgroundColor: sc.bg }}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: sc.color, textTransform: 'capitalize' }}>{r.status}</Text>
+                      </View>
+                    </View>
+                    <Text style={{ fontSize: 12, color: '#6B5E4F' }}>{r.from_date} → {r.to_date}</Text>
+                    <Text style={{ fontSize: 12, color: '#6B5E4F' }}>{r.reason}</Text>
+                    {r.manager_remarks && <Text style={{ fontSize: 12, color: '#6B5E4F', marginTop: 3, fontStyle: 'italic' }}>Manager: {r.manager_remarks}</Text>}
+                    <Text style={{ fontSize: 11, color: '#9CA3AF', marginTop: 3 }}>{new Date(r.created_at).toLocaleDateString('en-IN')}</Text>
+                  </View>
+                );
+              })}
+            </>
+          )}
+
+          {/* My Weekly Offs */}
+          <Text style={{ fontSize: 16, fontWeight: '900', color: '#10233F', marginBottom: 10, marginTop: 8 }}>My Weekly Offs</Text>
+          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 18, padding: 16, marginBottom: 14, elevation: 1 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <Text style={{ fontSize: 14, fontWeight: '700', color: '#6B5E4F' }}>Today</Text>
+              <View style={{
+                paddingHorizontal: 12, paddingVertical: 4, borderRadius: 20,
+                backgroundColor: weeklyOffToday?.is_weekly_off_today ? '#DBEAFE' : '#DCFCE7',
+              }}>
+                <Text style={{
+                  fontSize: 12, fontWeight: '700',
+                  color: weeklyOffToday?.is_weekly_off_today ? '#1D4ED8' : '#15803D',
+                }}>
+                  {weeklyOffToday?.is_weekly_off_today ? 'Weekly Off' : 'Working Day'}
+                </Text>
+              </View>
+            </View>
+
+            {(monthlyWeeklyOffs?.weekly_offs ?? []).length > 0 ? (
+              <>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: '#6B5E4F', marginBottom: 6 }}>
+                  This Month: {monthlyWeeklyOffs!.total_weekly_offs} weekly offs
+                </Text>
+                {monthlyWeeklyOffs!.weekly_offs.map((item: WeeklyOffRecord) => (
+                  <View key={item.id ?? item.off_date} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#F0EDE8' }}>
+                    <Text style={{ fontSize: 13, color: '#10233F', fontWeight: '600' }}>{item.off_date}</Text>
+                    <Text style={{ fontSize: 12, color: '#6B5E4F' }}>{item.off_type}</Text>
+                  </View>
+                ))}
+              </>
+            ) : (
+              <Text style={{ fontSize: 13, color: '#9CA3AF' }}>No weekly offs found this month.</Text>
+            )}
+          </View>
+
+          {/* Weekly-off change request form */}
+          <Text style={{ fontSize: 15, fontWeight: '800', color: '#10233F', marginBottom: 8 }}>Request Weekly-off Change</Text>
+          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 16, padding: 16, marginBottom: 16, elevation: 1 }}>
+            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 10 }}>
+              <TextInput
+                value={woffChangeFrom}
+                onChangeText={setWoffChangeFrom}
+                placeholder="Current off date (YYYY-MM-DD)"
+                placeholderTextColor="#9CA3AF"
+                style={{ flex: 1, borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 12, color: '#10233F' }}
+              />
+              <TextInput
+                value={woffChangeTo}
+                onChangeText={setWoffChangeTo}
+                placeholder="Requested date (YYYY-MM-DD)"
+                placeholderTextColor="#9CA3AF"
+                style={{ flex: 1, borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 12, color: '#10233F' }}
+              />
+            </View>
+            <TextInput
+              value={woffChangeReason}
+              onChangeText={setWoffChangeReason}
+              placeholder="Reason (required)"
+              placeholderTextColor="#9CA3AF"
+              multiline
+              style={{ borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 10, fontSize: 13, color: '#10233F', minHeight: 50, marginBottom: 12 }}
+            />
+            <TouchableOpacity
+              onPress={handleSubmitWoffChange}
+              disabled={woffSubmitting}
+              style={{ backgroundColor: '#1D4ED8', borderRadius: 12, padding: 13, alignItems: 'center' }}
+            >
+              {woffSubmitting
+                ? <ActivityIndicator color="#FFFFFF" />
+                : <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>Submit Change Request</Text>}
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      ) : (
+        /* ── Month-wise tab ────────────────────────────────────── */
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+          {/* Month navigator */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+            <TouchableOpacity onPress={prevMonth} style={{ padding: 10, borderRadius: 10, backgroundColor: '#FFFFFF' }}>
+              <Text style={{ fontSize: 18, color: '#10233F', fontWeight: '900' }}>‹</Text>
+            </TouchableOpacity>
+            <Text style={{ fontSize: 18, fontWeight: '900', color: '#10233F' }}>
+              {MONTH_NAMES[month - 1]} {year}
+            </Text>
+            <TouchableOpacity onPress={nextMonth} style={{ padding: 10, borderRadius: 10, backgroundColor: '#FFFFFF' }}>
+              <Text style={{ fontSize: 18, color: '#10233F', fontWeight: '900' }}>›</Text>
+            </TouchableOpacity>
+          </View>
+
+          {graphLoading ? (
+            <ActivityIndicator color="#C95F18" size="large" style={{ marginTop: 40 }} />
+          ) : (
+            <>
+              {/* KPI cards */}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
+                <KpiCard label="Present Days" value={summary?.present_days ?? 0} color="#15803D" />
+                <KpiCard label="Absent Days" value={summary?.absent_days ?? 0} color="#DC2626" />
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
+                <KpiCard label="Weekly Offs" value={summary?.weekly_off_days ?? 0} color="#1D4ED8" />
+                <KpiCard label="Leave Days" value={summary?.leave_days ?? 0} color="#7C3AED" />
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 16 }}>
+                <KpiCard label="Total Hours" value={summary?.total_hours ?? 0} color="#10233F" />
+                <KpiCard label="Avg Hrs/Day" value={summary?.average_hours_per_present_day ?? 0} color="#C95F18" />
+              </View>
+
+              {/* Charts */}
+              <AttendanceMonthChart records={graph?.records ?? []} summary={summary ?? {}} />
+
+              {/* Daily list */}
+              <Text style={{ fontSize: 16, fontWeight: '900', color: '#10233F', marginBottom: 10 }}>Daily Attendance</Text>
+              <AttendanceMonthList records={graph?.records ?? []} />
+            </>
+          )}
+        </ScrollView>
+      )}
+    </View>
   );
 }
-
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: COLORS.beige },
-  content: { padding: Spacing.three, gap: Spacing.two, paddingBottom: 40 },
-  storeCard: { gap: Spacing.two },
-  storeRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  storeIcon: { width: 44, height: 44, borderRadius: BorderRadius.medium, alignItems: 'center', justifyContent: 'center' },
-  storeName: { fontSize: 15, fontWeight: '700', color: COLORS.blue },
-  storeAddress: { fontSize: 12, color: COLORS.gray, marginTop: 2 },
-  geofenceInfo: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: Spacing.two, borderTopWidth: 1, borderTopColor: COLORS.border },
-  geofenceLabel: { fontSize: 13, color: COLORS.gray },
-  locationCard: { gap: Spacing.two },
-  cardTitle: { fontSize: 15, fontWeight: '700', color: COLORS.blue },
-  locatingRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  locatingText: { fontSize: 14, color: COLORS.gray },
-  locationInfo: { gap: Spacing.two },
-  geofenceBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', borderRadius: BorderRadius.pill, paddingHorizontal: Spacing.two, paddingVertical: 5 },
-  geofenceBadgeText: { color: COLORS.white, fontWeight: '700', fontSize: 13 },
-  distanceText: { fontSize: 13, color: COLORS.grayDark, lineHeight: 20 },
-  coordsText: { fontSize: 11, color: COLORS.gray, fontFamily: 'monospace' },
-  refreshBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' },
-  refreshText: { fontSize: 13, color: COLORS.blue, fontWeight: '600' },
-  historyBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.15)', alignItems: 'center', justifyContent: 'center' },
-  statusCard: { gap: Spacing.three },
-  timeRow: { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center' },
-  timeItem: { alignItems: 'center', gap: 6 },
-  timeSep: { width: 1, height: 50, backgroundColor: COLORS.border },
-  timeLabel: { fontSize: 12, color: COLORS.gray },
-  timeValue: { fontSize: 18, fontWeight: '800' },
-  completedBanner: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, backgroundColor: COLORS.success + '15', borderRadius: BorderRadius.medium, padding: Spacing.two },
-  completedText: { color: COLORS.success, fontWeight: '700', fontSize: 14 },
-  sectionHeader: { fontSize: 15, fontWeight: '800', color: COLORS.blue },
-  historyCard: {},
-  historyRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  historyDate: { fontSize: 14, fontWeight: '700', color: COLORS.grayDark },
-  historyTimes: { fontSize: 12, color: COLORS.gray, marginTop: 2 },
-  historyMeta: { fontSize: 11, color: COLORS.gray, marginTop: 1 },
-  historyEmpty: { fontSize: 13, color: COLORS.gray, textAlign: 'center', paddingVertical: 16 },
-});

@@ -8,7 +8,15 @@
     "scheme": "karmyogi",
     "userInterfaceStyle": "light",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/images/icon.png",
+      "supportsTablet": true,
+      "bundleIdentifier": "com.hometown.karmyogi.staff",
+      "buildNumber": "1",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSLocationWhenInUseUsageDescription": "HomeTown Karmyogi uses your location to verify store attendance.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "HomeTown Karmyogi uses your location to verify store attendance."
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -36,11 +44,17 @@
     },
     "plugins": [
       "expo-router",
-      "expo-location",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "HomeTown Karmyogi uses your location to verify store attendance.",
+          "locationAlwaysAndWhenInUsePermission": "HomeTown Karmyogi uses your location to verify store attendance.",
+          "isAndroidBackgroundLocationEnabled": false
+        }
+      ],
       "expo-document-picker",
       "expo-notifications",
       "expo-secure-store",
-      "expo-sharing",
       [
         "expo-splash-screen",
         {
@@ -50,7 +64,8 @@
             "imageWidth": 76
           }
         }
-      ]
+      ],
+      "expo-font"
     ],
     "experiments": {
       "typedRoutes": true,

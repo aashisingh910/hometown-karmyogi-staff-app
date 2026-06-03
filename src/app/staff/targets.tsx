@@ -1,146 +1,221 @@
-import { TrendingUp } from 'lucide-react-native';
-import React, { useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { TrendingDown, TrendingUp } from 'lucide-react-native';
+import React, { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { AppHeader } from '@/components/ui/AppHeader';
+import { StaffPageHeader } from '@/components/StaffPageHeader';
 import { AppCard } from '@/components/ui/AppCard';
 import { ProgressBar } from '@/components/ui/ProgressBar';
-import { LoadingState } from '@/components/ui/LoadingState';
-import { ErrorState } from '@/components/ui/ErrorState';
-import { targetService } from '@/services/target.service';
-import { useApi } from '@/hooks/useApi';
-import type { PeriodType, Target } from '@/types/target.types';
+import { staffTargetService } from '@/services/target.service';
 import { COLORS, BorderRadius, Shadow, Spacing } from '@/constants/theme';
 
-const STATUS_COLORS: Record<string, string> = {
-  not_started: COLORS.gray,
-  in_progress: COLORS.warning,
-  achieved: COLORS.success,
-  missed: COLORS.error,
-  exceeded: COLORS.blue,
-};
+function formatInr(val: number): string {
+  if (val >= 10_00_000) return `₹${(val / 10_00_000).toFixed(2)}L`;
+  if (val >= 1_000) return `₹${(val / 1_000).toFixed(1)}K`;
+  return `₹${Math.round(val)}`;
+}
 
-function formatVal(unit: string, val: number): string {
-  if (unit === '₹') {
-    if (val >= 100000) return `₹${(val / 100000).toFixed(1)}L`;
-    if (val >= 1000) return `₹${(val / 1000).toFixed(0)}K`;
-    return `₹${val}`;
+function riskLabel(pct: number): string {
+  if (pct >= 120) return 'Super Achiever';
+  if (pct >= 100) return 'Achieved';
+  if (pct >= 80) return 'On Track';
+  if (pct >= 60) return 'Needs Push';
+  return 'Critical';
+}
+
+function riskColor(pct: number): string {
+  if (pct >= 120) return '#7C3AED';
+  if (pct >= 100) return COLORS.success;
+  if (pct >= 80) return COLORS.blue;
+  if (pct >= 60) return COLORS.warning;
+  return COLORS.error;
+}
+
+function buildPeriods(): { key: string; label: string }[] {
+  const now = new Date();
+  const periods = [];
+  for (let i = 0; i < 6; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const label = d.toLocaleString('en-IN', { month: 'short', year: 'numeric' });
+    periods.push({ key, label });
   }
-  if (unit === '%') return `${val}%`;
-  return String(val);
+  return periods;
 }
 
-function TargetCard({ target }: { target: Target }) {
-  const statusColor = STATUS_COLORS[target.status] ?? COLORS.gray;
-  const pct = target.achievement_percentage ?? Math.round((target.achieved_value / target.target_value) * 100);
-  return (
-    <AppCard style={styles.targetCard}>
-      <View style={styles.targetHeader}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.targetCategory}>{target.category}</Text>
-          <Text style={styles.targetValues}>
-            {formatVal(target.unit, target.achieved_value)} / {formatVal(target.unit, target.target_value)}
-          </Text>
-        </View>
-        <View style={[styles.pctBadge, { backgroundColor: statusColor }]}>
-          <Text style={styles.pctText}>{pct}%</Text>
-        </View>
-      </View>
-      <ProgressBar value={pct} height={8} />
-      <Text style={[styles.statusLabel, { color: statusColor }]}>
-        {target.status.replace(/_/g, ' ').toUpperCase()}
-        {target.status === 'exceeded' ? ' 🎉' : ''}
-      </Text>
-    </AppCard>
-  );
-}
+const PERIODS = buildPeriods();
 
 export default function TargetsScreen() {
-  const [period, setPeriod] = useState<PeriodType>('monthly');
+  const [periodKey, setPeriodKey] = useState(PERIODS[0].key);
+  const [summary, setSummary] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
 
-  const fetcher = () => {
-    if (period === 'weekly') return targetService.getWeeklyTargets();
-    if (period === 'yearly') return targetService.getYearlyTargets();
-    return targetService.getMonthlyTargets();
-  };
+  useEffect(() => { loadSummary(); }, [periodKey]);
 
-  const { data: targets, loading, error, refresh } = useApi(fetcher);
+  async function loadSummary() {
+    try {
+      setError('');
+      const data = await staffTargetService.getMyTargetSummary(periodKey);
+      setSummary(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load target');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }
 
-  const TABS: { key: PeriodType; label: string }[] = [
-    { key: 'weekly', label: 'Weekly' },
-    { key: 'monthly', label: 'Monthly' },
-    { key: 'yearly', label: 'Yearly' },
-  ];
-
-  const safeTargets = targets ?? [];
-  const overall = safeTargets.length
-    ? Math.round(safeTargets.reduce((s, t) => s + (t.achievement_percentage ?? 0), 0) / safeTargets.length)
-    : 0;
-  const overallColor = overall >= 100 ? COLORS.success : overall >= 70 ? COLORS.warning : overall >= 40 ? COLORS.orange : COLORS.error;
-
-  const onRefresh = async () => {
+  function onRefresh() {
     setRefreshing(true);
-    await refresh();
-    setRefreshing(false);
-  };
+    loadSummary();
+  }
 
-  if (loading && !refreshing) return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="My Targets" subtitle="Performance Overview" />
-      <LoadingState message="Loading targets..." />
-    </SafeAreaView>
-  );
+  const target = summary?.target ?? null;
+  const lastMonth = summary?.last_month ?? null;
+  const pct = target?.achievement_percentage ?? 0;
+  const color = riskColor(pct);
 
-  if (error && !safeTargets.length) return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="My Targets" subtitle="Performance Overview" />
-      <ErrorState message={error} onRetry={refresh} />
-    </SafeAreaView>
-  );
+  if (loading && !summary) {
+    return (
+      <SafeAreaView style={styles.safe} edges={['top']}>
+        <StaffPageHeader title="My Target" subtitle="Performance Overview" />
+        <ActivityIndicator style={{ marginTop: 40 }} color={COLORS.orange} />
+      </SafeAreaView>
+    );
+  }
+
+  if (error && !summary) {
+    return (
+      <SafeAreaView style={styles.safe} edges={['top']}>
+        <StaffPageHeader title="My Target" subtitle="Performance Overview" />
+        <View style={styles.errorWrap}>
+          <Text style={styles.errorText}>{error}</Text>
+          <TouchableOpacity style={styles.retryBtn} onPress={loadSummary}>
+            <Text style={styles.retryText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="My Targets" subtitle="Performance Overview" />
+      <StaffPageHeader title="My Target" subtitle="Performance Overview" />
       <ScrollView
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[COLORS.orange]} />}>
-        <View style={styles.tabRow}>
-          {TABS.map((tab) => (
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[COLORS.orange]} />}
+      >
+        {/* Period selector */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.periodRow} contentContainerStyle={{ gap: 8, paddingRight: 16 }}>
+          {PERIODS.map((p) => (
             <TouchableOpacity
-              key={tab.key}
-              style={[styles.tab, period === tab.key && styles.tabActive]}
-              onPress={() => setPeriod(tab.key)}
-              activeOpacity={0.8}>
-              <Text style={[styles.tabText, period === tab.key && styles.tabTextActive]}>{tab.label}</Text>
+              key={p.key}
+              style={[styles.periodChip, periodKey === p.key && styles.periodChipActive]}
+              onPress={() => { setPeriodKey(p.key); setLoading(true); }}
+              activeOpacity={0.8}
+            >
+              <Text style={[styles.periodChipText, periodKey === p.key && styles.periodChipTextActive]}>
+                {p.label}
+              </Text>
             </TouchableOpacity>
           ))}
-        </View>
+        </ScrollView>
 
-        {safeTargets.length > 0 && (
-          <AppCard style={styles.summaryCard}>
-            <View style={styles.summaryRow}>
-              <View style={[styles.summaryIcon, { backgroundColor: COLORS.orange + '20' }]}>
-                <TrendingUp size={24} color={COLORS.orange} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.summaryLabel}>Overall Achievement</Text>
-                <Text style={styles.summaryPeriod}>{period.charAt(0).toUpperCase() + period.slice(1)} • {safeTargets.length} targets</Text>
-              </View>
-              <Text style={[styles.summaryPct, { color: overallColor }]}>{overall}%</Text>
-            </View>
-            <ProgressBar value={overall} height={10} color={overallColor} showLabel />
+        {loading ? (
+          <ActivityIndicator color={COLORS.orange} style={{ marginTop: 32 }} />
+        ) : !target ? (
+          <AppCard style={styles.noTarget}>
+            <Text style={styles.noTargetTitle}>No Target Assigned</Text>
+            <Text style={styles.noTargetSub}>
+              Your manager or head office has not set a target for {PERIODS.find((p) => p.key === periodKey)?.label ?? periodKey}.
+            </Text>
           </AppCard>
-        )}
+        ) : (
+          <>
+            {/* Main achievement card */}
+            <AppCard style={styles.mainCard}>
+              <View style={styles.mainTop}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.periodLabel}>{PERIODS.find((p) => p.key === periodKey)?.label ?? periodKey}</Text>
+                  <Text style={styles.mainTitle}>Monthly Sales Target</Text>
+                </View>
+                <View style={[styles.riskBadge, { backgroundColor: color + '20' }]}>
+                  <Text style={[styles.riskText, { color }]}>{riskLabel(pct)}</Text>
+                </View>
+              </View>
 
-        {safeTargets.length > 0 && <Text style={styles.sectionHeader}>Category Breakdown</Text>}
-        {safeTargets.map((t) => <TargetCard key={t.id} target={t} />)}
+              <View style={styles.pctRow}>
+                <Text style={[styles.pctBig, { color }]}>{pct}%</Text>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={styles.targetAmt}>{formatInr(target.target_amount)}</Text>
+                  <Text style={styles.targetAmtLabel}>Target</Text>
+                </View>
+              </View>
 
-        {safeTargets.length === 0 && !loading && (
-          <View style={styles.empty}>
-            <Text style={styles.emptyText}>No targets found for this period.</Text>
-          </View>
+              <ProgressBar value={Math.min(pct, 100)} height={10} color={color} showLabel />
+
+              <View style={styles.amtRow}>
+                <View style={styles.amtBox}>
+                  <Text style={[styles.amtVal, { color: COLORS.success }]}>{formatInr(target.achieved_amount)}</Text>
+                  <Text style={styles.amtLabel}>Achieved</Text>
+                </View>
+                <View style={styles.amtDivider} />
+                <View style={styles.amtBox}>
+                  <Text style={[styles.amtVal, { color: COLORS.error }]}>{formatInr(target.shortfall_amount)}</Text>
+                  <Text style={styles.amtLabel}>Shortfall</Text>
+                </View>
+                {summary.daily_sales_count > 0 && (
+                  <>
+                    <View style={styles.amtDivider} />
+                    <View style={styles.amtBox}>
+                      <Text style={[styles.amtVal, { color: COLORS.blue }]}>{summary.daily_sales_count}</Text>
+                      <Text style={styles.amtLabel}>Orders</Text>
+                    </View>
+                  </>
+                )}
+              </View>
+            </AppCard>
+
+            {/* Last month comparison */}
+            {lastMonth && lastMonth.target_amount > 0 && (
+              <AppCard style={styles.compareCard}>
+                <Text style={styles.compareTitle}>vs Last Month</Text>
+                <View style={styles.compareRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.compareLabel}>Last Month Achievement</Text>
+                    <Text style={styles.compareVal}>{formatInr(lastMonth.achieved_amount)}</Text>
+                    <Text style={styles.compareSubVal}>{lastMonth.achievement_percentage}% of {formatInr(lastMonth.target_amount)}</Text>
+                  </View>
+                  <View style={styles.deltaBadge}>
+                    {lastMonth.difference_amount >= 0
+                      ? <TrendingUp size={14} color={COLORS.success} />
+                      : <TrendingDown size={14} color={COLORS.error} />}
+                    <Text style={[styles.deltaText, { color: lastMonth.difference_amount >= 0 ? COLORS.success : COLORS.error }]}>
+                      {lastMonth.difference_amount >= 0 ? '+' : ''}{formatInr(lastMonth.difference_amount)}
+                    </Text>
+                  </View>
+                </View>
+              </AppCard>
+            )}
+
+            {/* Admin remark if any */}
+            {summary?.target?.admin_remark ? (
+              <AppCard style={styles.remarkCard}>
+                <Text style={styles.remarkLabel}>Message from Manager / HO</Text>
+                <Text style={styles.remarkText}>{summary.target.admin_remark}</Text>
+              </AppCard>
+            ) : null}
+          </>
         )}
       </ScrollView>
     </SafeAreaView>
@@ -150,25 +225,56 @@ export default function TargetsScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.beige },
   content: { padding: Spacing.three, gap: Spacing.two, paddingBottom: 40 },
-  tabRow: { flexDirection: 'row', backgroundColor: COLORS.white, borderRadius: BorderRadius.pill, padding: 4, ...Shadow.card },
-  tab: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: BorderRadius.pill },
-  tabActive: { backgroundColor: COLORS.orange },
-  tabText: { fontSize: 14, fontWeight: '600', color: COLORS.gray },
-  tabTextActive: { color: COLORS.white, fontWeight: '700' },
-  summaryCard: { gap: Spacing.two },
-  summaryRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  summaryIcon: { width: 48, height: 48, borderRadius: BorderRadius.medium, alignItems: 'center', justifyContent: 'center' },
-  summaryLabel: { fontSize: 15, fontWeight: '700', color: COLORS.blue },
-  summaryPeriod: { fontSize: 12, color: COLORS.gray, marginTop: 2 },
-  summaryPct: { fontSize: 32, fontWeight: '900' },
-  sectionHeader: { fontSize: 15, fontWeight: '800', color: COLORS.blue },
-  targetCard: { gap: Spacing.one },
-  targetHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.two },
-  targetCategory: { fontSize: 14, fontWeight: '700', color: COLORS.grayDark },
-  targetValues: { fontSize: 13, color: COLORS.gray, marginTop: 2 },
-  pctBadge: { borderRadius: BorderRadius.pill, paddingHorizontal: Spacing.two, paddingVertical: 4, minWidth: 52, alignItems: 'center' },
-  pctText: { color: COLORS.white, fontWeight: '800', fontSize: 14 },
-  statusLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
-  empty: { alignItems: 'center', paddingVertical: 40 },
-  emptyText: { fontSize: 14, color: COLORS.gray },
+  periodRow: { marginBottom: 4, marginHorizontal: -Spacing.three, paddingHorizontal: Spacing.three },
+  periodChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: BorderRadius.pill,
+    backgroundColor: COLORS.white,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+  },
+  periodChipActive: { backgroundColor: COLORS.orange, borderColor: COLORS.orange },
+  periodChipText: { fontSize: 13, fontWeight: '600', color: COLORS.gray },
+  periodChipTextActive: { color: COLORS.white, fontWeight: '700' },
+
+  noTarget: { alignItems: 'center', paddingVertical: Spacing.four, gap: Spacing.two },
+  noTargetTitle: { fontSize: 16, fontWeight: '800', color: COLORS.blue },
+  noTargetSub: { fontSize: 13, color: COLORS.gray, textAlign: 'center', lineHeight: 20 },
+
+  mainCard: { gap: Spacing.two },
+  mainTop: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.two },
+  periodLabel: { fontSize: 11, fontWeight: '700', color: COLORS.orange, textTransform: 'uppercase', letterSpacing: 0.5 },
+  mainTitle: { fontSize: 16, fontWeight: '800', color: COLORS.blue, marginTop: 2 },
+  riskBadge: { borderRadius: BorderRadius.pill, paddingHorizontal: 10, paddingVertical: 4 },
+  riskText: { fontSize: 12, fontWeight: '700' },
+
+  pctRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end' },
+  pctBig: { fontSize: 44, fontWeight: '900', lineHeight: 52 },
+  targetAmt: { fontSize: 18, fontWeight: '800', color: COLORS.blue, textAlign: 'right' },
+  targetAmtLabel: { fontSize: 11, color: COLORS.gray, textAlign: 'right' },
+
+  amtRow: { flexDirection: 'row', justifyContent: 'space-around', paddingTop: Spacing.one, borderTopWidth: 1, borderTopColor: COLORS.border },
+  amtBox: { alignItems: 'center', flex: 1 },
+  amtVal: { fontSize: 16, fontWeight: '800' },
+  amtLabel: { fontSize: 11, color: COLORS.gray, marginTop: 2 },
+  amtDivider: { width: 1, backgroundColor: COLORS.border, alignSelf: 'stretch' },
+
+  compareCard: { gap: Spacing.one },
+  compareTitle: { fontSize: 13, fontWeight: '800', color: COLORS.blue, textTransform: 'uppercase', letterSpacing: 0.5 },
+  compareRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  compareLabel: { fontSize: 12, color: COLORS.gray },
+  compareVal: { fontSize: 16, fontWeight: '800', color: COLORS.blue, marginTop: 2 },
+  compareSubVal: { fontSize: 11, color: COLORS.gray },
+  deltaBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: BorderRadius.medium, backgroundColor: COLORS.beigeLight },
+  deltaText: { fontSize: 13, fontWeight: '700' },
+
+  remarkCard: { gap: 6 },
+  remarkLabel: { fontSize: 12, fontWeight: '700', color: COLORS.orange, textTransform: 'uppercase', letterSpacing: 0.5 },
+  remarkText: { fontSize: 13, color: COLORS.grayDark, lineHeight: 20 },
+
+  errorWrap: { alignItems: 'center', marginTop: 60, gap: 12 },
+  errorText: { fontSize: 14, color: COLORS.error },
+  retryBtn: { backgroundColor: COLORS.orange, borderRadius: BorderRadius.medium, paddingHorizontal: 24, paddingVertical: 10 },
+  retryText: { color: COLORS.white, fontWeight: '700' },
 });

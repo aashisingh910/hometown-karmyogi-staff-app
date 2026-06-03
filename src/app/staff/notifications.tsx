@@ -1,142 +1,208 @@
-import { Bell, CheckCheck, Clock, BookOpen, FileText, Award, Target, CheckCircle } from 'lucide-react-native';
-import React, { useState, useCallback } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { router } from 'expo-router';
+import { Bell, CheckCheck } from 'lucide-react-native';
+import React, { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { AppHeader } from '@/components/ui/AppHeader';
-import { LoadingState } from '@/components/ui/LoadingState';
-import { ErrorState } from '@/components/ui/ErrorState';
-import { notificationService, type AppNotification } from '@/services/notification.service';
-import { useApi } from '@/hooks/useApi';
-import { COLORS, BorderRadius, Shadow, Spacing } from '@/constants/theme';
+import { notificationService } from '@/services/notification.service';
+import type { NotificationItem } from '@/types/notification.types';
 
-const TYPE_CONFIG: Record<string, { icon: React.ReactNode; color: string }> = {
-  assignment: { icon: <FileText size={18} color={COLORS.orange} />, color: COLORS.orange + '20' },
-  course: { icon: <BookOpen size={18} color={COLORS.blue} />, color: COLORS.blueLight },
-  certificate: { icon: <Award size={18} color={COLORS.warning} />, color: COLORS.warning + '20' },
-  target: { icon: <Target size={18} color={COLORS.success} />, color: COLORS.success + '20' },
-  attendance: { icon: <CheckCircle size={18} color={COLORS.success} />, color: COLORS.success + '20' },
+const PRIORITY_COLORS: Record<string, string> = {
+  urgent: '#B91C1C',
+  high: '#C95F18',
+  medium: '#B7791F',
+  low: '#6B7280',
 };
 
-function timeAgo(dateStr: string): string {
-  const diff = Date.now() - new Date(dateStr).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
-}
-
-export default function NotificationsScreen() {
-  const { data, loading, error, refresh } = useApi(notificationService.getMyNotifications);
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+export default function StaffNotificationsScreen() {
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
-  // Sync data from hook into local state for optimistic updates
-  React.useEffect(() => {
-    if (data) setNotifications(data);
-  }, [data]);
+  useEffect(() => { loadNotifications(); }, []);
+
+  async function loadNotifications() {
+    try {
+      setLoading(true);
+      const data = await notificationService.getMyNotifications();
+      setNotifications(data as NotificationItem[]);
+    } catch {
+      // silent
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function refresh() {
+    try { setRefreshing(true); await loadNotifications(); } finally { setRefreshing(false); }
+  }
+
+  async function markRead(item: NotificationItem) {
+    try {
+      await notificationService.markRead(item.id);
+      await loadNotifications();
+      if (item.action_route) router.push(item.action_route as any);
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to mark read.');
+    }
+  }
 
   async function markAllRead() {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    await notificationService.markAllRead().catch(() => {});
-  }
-
-  async function markRead(id: string) {
-    setNotifications((prev) => prev.map((n) => n.id === id ? { ...n, read: true } : n));
-    await notificationService.markRead(id).catch(() => {});
-  }
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
     try {
-      const fresh = await notificationService.getMyNotifications();
-      setNotifications(fresh);
-    } catch {}
-    setRefreshing(false);
-  }, []);
+      const res = await notificationService.markAllRead() as any;
+      await loadNotifications();
+      Alert.alert('Updated', `${res.updated_count ?? 0} notification(s) marked read.`);
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to mark all read.');
+    }
+  }
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
-
-  if (loading && !refreshing) return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="Notifications" />
-      <LoadingState message="Loading notifications..." />
-    </SafeAreaView>
-  );
-
-  if (error && notifications.length === 0) return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader title="Notifications" />
-      <ErrorState message={error} onRetry={refresh} />
-    </SafeAreaView>
-  );
+  const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppHeader
-        title="Notifications"
-        subtitle={unreadCount > 0 ? `${unreadCount} unread` : 'All caught up'}
-        rightAction={
-          unreadCount > 0 ? (
-            <TouchableOpacity style={styles.markAllBtn} onPress={markAllRead}>
-              <CheckCheck size={16} color={COLORS.white} />
-              <Text style={styles.markAllText}>All Read</Text>
-            </TouchableOpacity>
-          ) : undefined
-        }
-      />
+    <SafeAreaView style={styles.safe}>
+      <View style={styles.header}>
+        <TouchableOpacity style={styles.backPill} onPress={() => router.back()}>
+          <Text style={styles.backText}>← Back</Text>
+        </TouchableOpacity>
+        <Text style={styles.headerTitle}>Notifications</Text>
+        <Text style={styles.headerSub}>{unreadCount} unread update(s)</Text>
+      </View>
+
       <ScrollView
+        style={styles.scroll}
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[COLORS.orange]} />}>
-        {notifications.length === 0 && (
-          <View style={styles.emptyState}>
-            <Bell size={48} color={COLORS.gray} />
-            <Text style={styles.emptyTitle}>No Notifications</Text>
-            <Text style={styles.emptySubtitle}>You're all caught up!</Text>
-          </View>
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
+      >
+        {notifications.length > 0 && (
+          <TouchableOpacity style={styles.markAllButton} onPress={markAllRead}>
+            <CheckCheck size={18} color="#FFFFFF" />
+            <Text style={styles.markAllText}>Mark All Read</Text>
+          </TouchableOpacity>
         )}
-        {notifications.map((notif) => {
-          const config = TYPE_CONFIG[notif.type] ?? { icon: <Bell size={18} color={COLORS.gray} />, color: COLORS.grayLight };
-          return (
+
+        {loading ? (
+          <View style={styles.loadingCard}>
+            <ActivityIndicator color="#C95F18" />
+            <Text style={styles.loadingText}>Loading notifications...</Text>
+          </View>
+        ) : notifications.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Bell size={34} color="#8A8178" />
+            <Text style={styles.emptyTitle}>No notifications yet</Text>
+          </View>
+        ) : (
+          notifications.map((item) => (
             <TouchableOpacity
-              key={notif.id}
-              style={[styles.notifCard, Shadow.card, !notif.read && styles.notifUnread]}
-              onPress={() => markRead(notif.id)}
-              activeOpacity={0.8}>
-              <View style={[styles.notifIcon, { backgroundColor: config.color }]}>{config.icon}</View>
-              <View style={styles.notifBody}>
-                <View style={styles.notifTop}>
-                  <Text style={[styles.notifTitle, !notif.read && styles.notifTitleUnread]}>{notif.title}</Text>
-                  <Text style={styles.notifTime}>{timeAgo(notif.created_at)}</Text>
+              key={item.id}
+              style={[styles.card, !item.is_read && styles.unreadCard]}
+              onPress={() => markRead(item)}
+            >
+              <View style={styles.cardTop}>
+                <View style={styles.iconBox}>
+                  <Bell size={19} color="#C95F18" />
                 </View>
-                <Text style={styles.notifMsg} numberOfLines={2}>{notif.message}</Text>
-                {!notif.read && <View style={styles.unreadDot} />}
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cardTitle}>{item.title}</Text>
+                  <Text style={styles.cardMeta}>
+                    {item.notification_type.replace('_', ' ')}
+                    {' · '}
+                    <Text style={{ color: PRIORITY_COLORS[item.priority] ?? '#8A8178' }}>
+                      {item.priority}
+                    </Text>
+                  </Text>
+                </View>
+                {!item.is_read && <View style={styles.unreadDot} />}
               </View>
+
+              <Text style={styles.cardMessage}>{item.message}</Text>
+
+              {item.action_label ? (
+                <View style={styles.actionPill}>
+                  <Text style={styles.actionPillText}>{item.action_label}</Text>
+                </View>
+              ) : null}
             </TouchableOpacity>
-          );
-        })}
+          ))
+        )}
+
+        <View style={{ height: 36 }} />
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: COLORS.beige },
-  content: { padding: Spacing.three, gap: Spacing.two, paddingBottom: 40 },
-  markAllBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: BorderRadius.pill, paddingHorizontal: Spacing.two, paddingVertical: 5 },
-  markAllText: { fontSize: 12, color: COLORS.white, fontWeight: '600' },
-  notifCard: { backgroundColor: COLORS.white, borderRadius: BorderRadius.large, padding: Spacing.three, flexDirection: 'row', gap: Spacing.two, alignItems: 'flex-start' },
-  notifUnread: { borderLeftWidth: 3, borderLeftColor: COLORS.orange },
-  notifIcon: { width: 42, height: 42, borderRadius: BorderRadius.medium, alignItems: 'center', justifyContent: 'center' },
-  notifBody: { flex: 1, gap: 4 },
-  notifTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  notifTitle: { fontSize: 14, fontWeight: '600', color: COLORS.grayDark, flex: 1 },
-  notifTitleUnread: { fontWeight: '800', color: COLORS.blue },
-  notifTime: { fontSize: 11, color: COLORS.gray },
-  notifMsg: { fontSize: 13, color: COLORS.gray, lineHeight: 18 },
-  unreadDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: COLORS.orange, alignSelf: 'flex-end' },
-  emptyState: { alignItems: 'center', paddingVertical: 60, gap: Spacing.two },
-  emptyTitle: { fontSize: 18, fontWeight: '700', color: COLORS.grayDark },
-  emptySubtitle: { fontSize: 14, color: COLORS.gray },
+  safe: { flex: 1, backgroundColor: '#F6EBDC' },
+  header: {
+    backgroundColor: '#102B45',
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 20,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
+    gap: 6,
+  },
+  backPill: {
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginBottom: 4,
+  },
+  backText: { color: '#FFEAC7', fontSize: 12, fontWeight: '900' },
+  headerTitle: { color: '#FFFFFF', fontSize: 27, fontWeight: '900' },
+  headerSub: { color: 'rgba(255,255,255,0.72)', fontSize: 13, fontWeight: '700' },
+  scroll: { flex: 1 },
+  content: { padding: 16, gap: 14, paddingBottom: 36 },
+  markAllButton: {
+    backgroundColor: '#C95F18',
+    borderRadius: 18,
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 8,
+  },
+  markAllText: { color: '#FFFFFF', fontSize: 13, fontWeight: '900' },
+  loadingCard: { backgroundColor: '#FFFDF8', borderRadius: 24, padding: 24, alignItems: 'center', gap: 8 },
+  loadingText: { color: '#8A8178', fontWeight: '700' },
+  emptyCard: { backgroundColor: '#FFFDF8', borderRadius: 24, padding: 28, alignItems: 'center', gap: 8 },
+  emptyTitle: { color: '#102B45', fontSize: 16, fontWeight: '900' },
+  card: {
+    backgroundColor: '#FFFDF8',
+    borderRadius: 24,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: '#EAD7C2',
+    gap: 10,
+  },
+  unreadCard: { borderColor: '#C95F18', backgroundColor: '#FFF7ED' },
+  cardTop: { flexDirection: 'row', alignItems: 'center', gap: 11 },
+  iconBox: {
+    width: 42, height: 42, borderRadius: 15,
+    backgroundColor: '#FFF3E8', alignItems: 'center', justifyContent: 'center',
+  },
+  cardTitle: { color: '#102B45', fontSize: 14, fontWeight: '900' },
+  cardMeta: { color: '#8A8178', fontSize: 11, fontWeight: '800', marginTop: 2, textTransform: 'capitalize' },
+  unreadDot: { width: 10, height: 10, borderRadius: 999, backgroundColor: '#C95F18' },
+  cardMessage: { color: '#6B3F20', fontSize: 12, fontWeight: '700', lineHeight: 17 },
+  actionPill: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#102B45',
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+  },
+  actionPillText: { color: '#FFEAC7', fontSize: 11, fontWeight: '900' },
 });

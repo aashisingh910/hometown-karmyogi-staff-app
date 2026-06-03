@@ -1,26 +1,72 @@
-export type UserRole =
-  | 'STORE_STAFF'
-  | 'STORE_MANAGER'
-  | 'REGIONAL_MANAGER'
-  | 'HEAD_OFFICE_ADMIN'
-  | 'SUPER_ADMIN';
+export type UserRole = 'ADMIN' | 'STAFF' | 'MANAGER';
+
+export type UserStatus = 'active' | 'inactive';
 
 export interface User {
   id: string;
-  employee_code: string;
   full_name: string;
-  mobile: string;
-  email?: string;
+  email: string;
   role: UserRole;
-  store_id: string;
-  store_name: string;
-  region_id: string;
-  designation: string;
-  department: string;
+
+  employee_code?: string;
+  mobile?: string | null;
+  department?: string;
+  designation?: string;
+
+  store_code?: string;
+  store_id?: string;
+  store_name?: string;
+  city?: string;
+  state?: string;
+  region?: string;
+  region_id?: string;
+
+  reporting_manager_id?: string;
+  reporting_manager?: string;
+  reporting_manager_email?: string;
+
+  status?: UserStatus;
+  is_active?: boolean;
+  must_change_password?: boolean;
+
   profile_photo_url?: string;
-  date_of_joining: string;
-  status: 'active' | 'inactive';
+  date_of_joining?: string;
+  joining_date?: string;
+
+  attendance_percentage?: number;
+  target_percentage?: number;
+  courses_completed?: number;
+  courses_total?: number;
+  assignments_pending?: number;
+  certificates_count?: number;
+  team_size?: number;
+
+  created_at?: string;
+  updated_at?: string;
+
+  permissions?: string[];
 }
+
+export type LoginRequest = {
+  email: string;
+  password: string;
+};
+
+export type LoginResponse = {
+  access_token: string;
+  refresh_token: string;
+  token_type?: 'bearer';
+  user: User;
+};
+
+export type MeResponse = {
+  user: User;
+};
+
+export type LogoutResponse = {
+  status: string;
+  message: string;
+};
 
 export interface AuthState {
   user: User | null;
@@ -38,15 +84,4 @@ export interface OtpVerifyRequest {
   mobile: string;
   country_code: string;
   otp: string;
-}
-
-export interface AuthResponse {
-  success: boolean;
-  message: string;
-  data: {
-    user: User;
-    access_token: string;
-    refresh_token: string;
-  } | null;
-  errors: null | { field: string; message: string }[];
 }
